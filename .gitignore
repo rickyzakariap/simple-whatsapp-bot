@@ -61,6 +61,9 @@ public_backup/
 # Backups of malformed runtime JSON may contain private data.
 *.json.corrupt-*
 
+# Leftover temp files from atomic JSON writes
+*.json.*.tmp
+
 # PM2 runtime logs
 logs/pm2-error.log
 logs/pm2-out.log

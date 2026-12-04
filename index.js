@@ -25,6 +25,13 @@ const { getMessageText } = require('./src/lib/message');
 const { getSender, mentionJid } = require('./src/lib/permissions');
 const { getDateParts } = require('./src/lib/time');
 const { hasLinkedSession, pairingOptions, createPairingHandler } = require('./src/lib/pairing');
+const { createLimiter, createChatQueue } = require('./src/lib/concurrency');
+
+// Batas pesan yang diproses bersamaan. Sisanya mengantre, biar beberapa
+// command download sekaligus gak bikin proses/DB ini numpuk di memori.
+const enqueueMessage = createChatQueue(
+  createLimiter(Number(process.env.MAX_CONCURRENT_MESSAGES) || 4)
+);
 
 ffmpeg.setFfmpegPath(ffmpegPath);
 
@@ -545,13 +552,15 @@ async function startBot() {
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     // "append" contains history/backlog; only "notify" is a new message.
     if (type && type !== 'notify') return;
-    // Diproses paralel per pesan. Kalau serial, satu command download yang lama
-    // bakal nahan semua pesan lain (bot keliatan "nge-hang" di grup rame).
+    // Chat berbeda diproses paralel (biar satu download lambat gak nahan semua
+    // chat), tapi dibatasi limiter global dan diantre per chat biar urutan
+    // command dalam satu chat tetap terjaga.
     for (const message of messages || []) {
-      handleMessage(sock, message).catch(error => {
-        console.error('Error processing message:', error?.message || error);
-        performanceMonitor.recordError(error, 'message_processing');
-      });
+      enqueueMessage(message?.key?.remoteJid || 'unknown', () => handleMessage(sock, message))
+        .catch(error => {
+          console.error('Error processing message:', error?.message || error);
+          performanceMonitor.recordError(error, 'message_processing');
+        });
     }
   });
 
@@ -588,8 +597,9 @@ process.on('unhandledRejection', (reason) => {
 
 process.on('uncaughtException', (error) => {
   console.error('Uncaught exception:', error.stack || error.message);
-  // Keluar kode 1 biar pm2 restart dengan state bersih, gak lanjut pakai state rusak.
-  process.exit(1);
+  // Lewat shutdown biar antrean tulis cache/sesi ikut di-flush (batch writer
+  // flush tiap 2 detik), baru keluar kode 1 biar pm2 restart dengan state bersih.
+  shutdown(1);
 });
 
 process.once('SIGINT', () => shutdown());
